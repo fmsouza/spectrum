@@ -22,6 +22,7 @@ import type {
   PluginId,
   Provider,
   ProviderId,
+  SecretRef,
   Session,
   SessionId,
 } from "@spectrum/types"
@@ -83,6 +84,14 @@ const makeCtx = (
     providers?: readonly Provider[]
     models?: readonly ModelRoute[]
     setResult?: Result<{ readonly ref: string }, { readonly kind: string }>
+    deleteSecretResult?: Result<void, { readonly kind: string }>
+    /**
+     * Per-ref one-shot failure overrides keyed by ref. The first call for a
+     * ref whose key is present returns the error and consumes the override;
+     * later calls for that ref proceed normally. Existing tests that use the
+     * static `deleteSecretResult` are unaffected.
+     */
+    secretDeleteFails?: Record<string, Result<void, { readonly kind: string }>>
     proxyRunning?: boolean
     proxyPort?: number
     session?: Session
@@ -145,6 +154,7 @@ const makeCtx = (
   ctx: GuiContext
   saves: Config[]
   secretSets: string[]
+  secretDeletes: string[]
   launchParams: unknown[]
   sessionInputs: unknown[]
   pickFolderCalls: unknown[]
@@ -174,6 +184,7 @@ const makeCtx = (
 } => {
   const saves: Config[] = []
   const secretSets: string[] = []
+  const secretDeletes: string[] = []
   const launchParams: unknown[] = []
   const sessionInputs: unknown[] = []
   const pickFolderCalls: unknown[] = []
@@ -234,6 +245,9 @@ const makeCtx = (
     exists: async () => false,
     size: async () => 0,
   })
+  const goneRefs = new Set<string>()
+  const consumedFails = new Set<string>()
+
   let current: Config = {
     ...baseConfig(
       over.providers ?? [provider()],
@@ -282,7 +296,22 @@ const makeCtx = (
         return over.setResult ?? ok({ ref: "kc_new" })
       },
       get: async () => ok("sk-never-leaves"),
-      delete: async () => ok(undefined),
+      delete: async (ref: SecretRef) => {
+        secretDeletes.push(ref.ref)
+        // Mirror the real keychain backend: a ref already deleted in an
+        // earlier pass (or test) maps to not-found.
+        if (goneRefs.has(ref.ref)) {
+          return err({ kind: "not-found" })
+        }
+        const failResult = over.secretDeleteFails?.[ref.ref]
+        if (failResult !== undefined && !consumedFails.has(ref.ref)) {
+          consumedFails.add(ref.ref)
+          return failResult
+        }
+        const result = over.deleteSecretResult ?? ok(undefined)
+        if (isOk(result)) goneRefs.add(ref.ref)
+        return result
+      },
       has: async () => true,
     },
     sessions: {
@@ -438,6 +467,7 @@ const makeCtx = (
     ctx,
     saves,
     secretSets,
+    secretDeletes,
     launchParams,
     sessionInputs,
     pickFolderCalls,
@@ -770,6 +800,96 @@ describe("createIpcHandlers.setProviderSecret", () => {
         value: "sk-x",
       }),
     ).rejects.toThrow()
+  })
+})
+
+describe("createIpcHandlers.deleteProvider", () => {
+  // The deleteProvider IPC contract is frozen to "return null on success / throw
+  // (handler-failed) on failure" — the plan's isOk(r) sketch cannot bind to it,
+  // so success asserts null and failures assert rejects.toThrow(), matching the
+  // sibling setProviderSecret tests.
+  it("deletes every secret ref the provider references before removing the record", async () => {
+    const { ctx, saves, secretDeletes } = makeCtx({
+      providers: [
+        provider({
+          secrets: {
+            apiKey: { ref: "kc_openai" },
+            refresh: { ref: "kc_refresh" },
+          },
+        }),
+      ],
+    })
+    const handlers = createIpcHandlers(ctx)
+
+    const r = await handlers.deleteProvider({ id: "p_openai" as ProviderId })
+
+    expect(r).toBeNull()
+    expect(secretDeletes).toContain("kc_openai")
+    expect(secretDeletes).toContain("kc_refresh")
+    expect(saves.at(-1)?.providers).toEqual([])
+  })
+
+  it("aborts the delete without saving when a secret delete fails", async () => {
+    const { ctx, saves } = makeCtx({
+      providers: [provider({ secrets: { apiKey: { ref: "kc_openai" } } })],
+      deleteSecretResult: err({ kind: "backend-failed", detail: "nope" }),
+    })
+    const handlers = createIpcHandlers(ctx)
+
+    await expect(
+      handlers.deleteProvider({ id: "p_openai" as ProviderId }),
+    ).rejects.toThrow()
+    expect(saves.length).toBe(0)
+  })
+
+  it("retries after a partial failure and completes the delete", async () => {
+    const { ctx, saves, secretDeletes } = makeCtx({
+      providers: [
+        provider({
+          secrets: {
+            apiKey: { ref: "kc_openai" },
+            refresh: { ref: "kc_refresh" },
+          },
+        }),
+      ],
+      secretDeleteFails: {
+        kc_refresh: err({ kind: "backend-failed", detail: "transient" }),
+      },
+    })
+    const handlers = createIpcHandlers(ctx)
+
+    // Pass 1: apiKey deletes fine, refresh fails — the delete aborts with
+    // nothing saved.
+    await expect(
+      handlers.deleteProvider({ id: "p_openai" as ProviderId }),
+    ).rejects.toThrow()
+    expect(saves.length).toBe(0)
+    expect(secretDeletes).toContain("kc_openai")
+    expect(secretDeletes).toContain("kc_refresh")
+
+    // Pass 2: the previously-deleted apiKey ref returns not-found (benign),
+    // refresh succeeds on retry — the record is removed.
+    const result = await handlers.deleteProvider({
+      id: "p_openai" as ProviderId,
+    })
+    expect(result).toBeNull()
+    expect(saves.at(-1)?.providers).toEqual([])
+    expect(secretDeletes).toEqual([
+      "kc_openai",
+      "kc_refresh",
+      "kc_openai",
+      "kc_refresh",
+    ])
+  })
+
+  it("fails for an unknown provider id and does NOT delete any secret", async () => {
+    const { ctx, secretDeletes } = makeCtx({ providers: [] })
+    const handlers = createIpcHandlers(ctx)
+
+    await expect(
+      handlers.deleteProvider({ id: "p_missing" as ProviderId }),
+    ).rejects.toThrow()
+    expect(secretDeletes).toEqual([])
   })
 })
 

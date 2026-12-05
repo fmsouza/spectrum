@@ -2,6 +2,7 @@ import type { ProviderAction } from "@spectrum/providers"
 import { defaultActions } from "@spectrum/providers"
 import type { ReactElement } from "react"
 import { Badge } from "../atoms/Badge"
+import { Button } from "../atoms/Button"
 import { EmptyState } from "../molecules/EmptyState"
 import { ProviderActionBar } from "../molecules/ProviderActionBar"
 
@@ -28,11 +29,13 @@ export type ProviderListProps = {
    * page can dispatch on `action.kind` (including kinds this organism has no opinion about,
    * e.g. a plugin-contributed "flow"). */
   readonly onAction: (providerId: string, action: ProviderAction) => void
+  readonly onDelete: (id: string) => void
 }
 
 export const ProviderList = ({
   providers,
   onAction,
+  onDelete,
 }: ProviderListProps): ReactElement => {
   if (providers.length === 0) {
     return (
@@ -70,6 +73,9 @@ export const ProviderList = ({
                 context="provider"
                 onAction={(action) => onAction(p.id, action)}
               />
+              <Button variant="danger" onClick={() => onDelete(p.id)}>
+                Delete
+              </Button>
             </td>
           </tr>
         ))}

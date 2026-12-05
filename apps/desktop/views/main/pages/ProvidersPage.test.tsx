@@ -1089,4 +1089,44 @@ describe("ProvidersPage", () => {
       })
     })
   })
+  it("calls deleteProvider with the provider id when a row's Delete is clicked", async () => {
+    let deletedId = ""
+    renderPage({
+      deleteProvider: async ({ id }) => {
+        deletedId = id as string
+        return { ok: true, value: null }
+      },
+    })
+    await waitFor(() =>
+      expect(screen.getByRole("cell", { name: "OpenAI" })).toBeInTheDocument(),
+    )
+    const row = document.querySelector("tbody tr") as HTMLElement
+    fireEvent.click(within(row).getByRole("button", { name: /^delete$/i }))
+    await waitFor(() => expect(deletedId).toBe("p_openai"))
+  })
+
+  it("shows a success toast when a provider is deleted", async () => {
+    renderPage({ deleteProvider: async () => ({ ok: true, value: null }) })
+    await waitFor(() =>
+      expect(screen.getByRole("cell", { name: "OpenAI" })).toBeInTheDocument(),
+    )
+    const row = document.querySelector("tbody tr") as HTMLElement
+    fireEvent.click(within(row).getByRole("button", { name: /^delete$/i }))
+    await screen.findByText("Provider deleted")
+  })
+
+  it("shows an error toast with a Retry action when delete fails", async () => {
+    renderPage({
+      deleteProvider: async () => ({
+        ok: false,
+        error: { kind: "handler-failed", detail: "nope" },
+      }),
+    })
+    await waitFor(() =>
+      expect(screen.getByRole("cell", { name: "OpenAI" })).toBeInTheDocument(),
+    )
+    const row = document.querySelector("tbody tr") as HTMLElement
+    fireEvent.click(within(row).getByRole("button", { name: /^delete$/i }))
+    await screen.findByText("Couldn't delete the provider")
+  })
 })

@@ -636,6 +636,26 @@ export const createIpcHandlers = (ctx: GuiContext): IpcHandlers => {
 
     deleteProvider: async ({ id }) => {
       const config = await loadConfig()
+      const existing = config.providers.find((p) => p.id === id)
+      if (existing === undefined) return fail(`unknown provider: ${String(id)}`)
+      // Keychain cleanup BEFORE the config record is removed. A genuine
+      // failure aborts before the record is removed — the record stays in
+      // config, but refs already deleted in this pass remain gone (the
+      // keychain is not transactional). A retry re-runs the secret pass and
+      // treats each ref already gone (not-found) as clean; the record is only
+      // removed once every ref is confirmed clean.
+      for (const ref of Object.values(existing.secrets)) {
+        const deleted = await ctx.secrets.delete(ref)
+        if (!isOk(deleted)) {
+          // Already gone from the keychain is the desired end state — skip
+          // silently (never log or echo the ref).
+          if (deleted.error.kind === "not-found") continue
+          ctx.log
+            .child("delete-provider")
+            .warn("secret delete failed", { kind: deleted.error.kind })
+          return fail("could not delete provider secrets")
+        }
+      }
       const providers = config.providers.filter((p) => p.id !== id)
       const saved = await ctx.config.save({ ...config, providers })
       if (!isOk(saved)) return fail("could not delete provider")
