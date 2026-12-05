@@ -1,7 +1,7 @@
 import type { ProviderView } from "@spectrum/ipc"
 import type { ProviderAction, ProviderCatalogEntry } from "@spectrum/providers"
 import { ProviderKeySchema, SdkProviderSchema } from "@spectrum/types"
-import type { ProviderKey, SdkProvider } from "@spectrum/types"
+import type { ProviderId, ProviderKey, SdkProvider } from "@spectrum/types"
 import {
   Button,
   EmptyState,
@@ -83,7 +83,7 @@ const toRow = (
 }
 
 export const ProvidersPage = (): ReactElement => {
-  const { data, loading, error, add, update, setSecret, refetch } =
+  const { data, loading, error, add, update, setSecret, remove, refetch } =
     useProviders()
   const catalog = useProviderCatalog()
   const { notify } = useNotifications()
@@ -104,6 +104,17 @@ export const ProvidersPage = (): ReactElement => {
   const resetDraftProbes = (): void => {
     discovery.reset()
     conn.reset()
+  }
+
+  const deleteProvider = async (id: string): Promise<void> => {
+    const r = await remove(id as ProviderId)
+    if (r.ok) notify({ tone: "success", message: "Provider deleted" })
+    else
+      notify({
+        tone: "error",
+        message: "Couldn't delete the provider",
+        action: { label: "Retry", onClick: () => void deleteProvider(id) },
+      })
   }
 
   const closeAddModal = (): void => {
@@ -302,6 +313,7 @@ export const ProvidersPage = (): ReactElement => {
               const p = data.find((x) => x.id === id)
               if (p !== undefined) onAction(p, action)
             }}
+            onDelete={(id) => void deleteProvider(id)}
           />
         </>
       ) : null}
