@@ -22,6 +22,7 @@ import type {
   PluginId,
   Provider,
   ProviderId,
+  SecretRef,
   Session,
   SessionId,
 } from "@spectrum/types"
@@ -83,6 +84,7 @@ const makeCtx = (
     providers?: readonly Provider[]
     models?: readonly ModelRoute[]
     setResult?: Result<{ readonly ref: string }, { readonly kind: string }>
+    deleteSecretResult?: Result<void, { readonly kind: string }>
     proxyRunning?: boolean
     proxyPort?: number
     session?: Session
@@ -145,6 +147,7 @@ const makeCtx = (
   ctx: GuiContext
   saves: Config[]
   secretSets: string[]
+  secretDeletes: string[]
   launchParams: unknown[]
   sessionInputs: unknown[]
   pickFolderCalls: unknown[]
@@ -174,6 +177,7 @@ const makeCtx = (
 } => {
   const saves: Config[] = []
   const secretSets: string[] = []
+  const secretDeletes: string[] = []
   const launchParams: unknown[] = []
   const sessionInputs: unknown[] = []
   const pickFolderCalls: unknown[] = []
@@ -282,7 +286,10 @@ const makeCtx = (
         return over.setResult ?? ok({ ref: "kc_new" })
       },
       get: async () => ok("sk-never-leaves"),
-      delete: async () => ok(undefined),
+      delete: async (ref: SecretRef) => {
+        secretDeletes.push(ref.ref)
+        return over.deleteSecretResult ?? ok(undefined)
+      },
       has: async () => true,
     },
     sessions: {
@@ -438,6 +445,7 @@ const makeCtx = (
     ctx,
     saves,
     secretSets,
+    secretDeletes,
     launchParams,
     sessionInputs,
     pickFolderCalls,
@@ -770,6 +778,56 @@ describe("createIpcHandlers.setProviderSecret", () => {
         value: "sk-x",
       }),
     ).rejects.toThrow()
+  })
+})
+
+describe("createIpcHandlers.deleteProvider", () => {
+  // The deleteProvider IPC contract is frozen to "return null on success / throw
+  // (handler-failed) on failure" — the plan's isOk(r) sketch cannot bind to it,
+  // so success asserts null and failures assert rejects.toThrow(), matching the
+  // sibling setProviderSecret tests.
+  it("deletes every secret ref the provider references before removing the record", async () => {
+    const { ctx, saves, secretDeletes } = makeCtx({
+      providers: [
+        provider({
+          secrets: {
+            apiKey: { ref: "kc_openai" },
+            refresh: { ref: "kc_refresh" },
+          },
+        }),
+      ],
+    })
+    const handlers = createIpcHandlers(ctx)
+
+    const r = await handlers.deleteProvider({ id: "p_openai" as ProviderId })
+
+    expect(r).toBeNull()
+    expect(secretDeletes).toContain("kc_openai")
+    expect(secretDeletes).toContain("kc_refresh")
+    expect(saves.at(-1)?.providers).toEqual([])
+  })
+
+  it("aborts the delete without saving when a secret delete fails", async () => {
+    const { ctx, saves } = makeCtx({
+      providers: [provider({ secrets: { apiKey: { ref: "kc_openai" } } })],
+      deleteSecretResult: err({ kind: "backend-failed", detail: "nope" }),
+    })
+    const handlers = createIpcHandlers(ctx)
+
+    await expect(
+      handlers.deleteProvider({ id: "p_openai" as ProviderId }),
+    ).rejects.toThrow()
+    expect(saves.length).toBe(0)
+  })
+
+  it("fails for an unknown provider id and does NOT delete any secret", async () => {
+    const { ctx, secretDeletes } = makeCtx({ providers: [] })
+    const handlers = createIpcHandlers(ctx)
+
+    await expect(
+      handlers.deleteProvider({ id: "p_missing" as ProviderId }),
+    ).rejects.toThrow()
+    expect(secretDeletes).toEqual([])
   })
 })
 
